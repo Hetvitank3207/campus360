@@ -1,6 +1,7 @@
-import { useMemo } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
+  AlertCircle,
   Building2,
   Check,
   CheckCircle2,
@@ -13,62 +14,84 @@ import { ActivityFeed } from '../../components/charts/ActivityFeed'
 import { CategoryBarChart } from '../../components/charts/CategoryBarChart'
 import { StatusBadge } from '../../components/common/Badge'
 import { Card, StatCard } from '../../components/common/Card'
+import { PageLoader } from '../../components/common/PageLoader'
 import { AppLayout } from '../../components/layout/AppLayout'
 import { useAuth } from '../../hooks/useAuth'
 import { useCampusData } from '../../hooks/useCampusData'
 import { useUI } from '../../hooks/useUI'
-import { COMPLAINT_CATEGORIES } from '../../data/mockData'
+import { bookingsApi, dashboardApi } from '../../services/api'
 import { formatDateTime } from '../../utils/formatters'
 
 export default function FacultyDashboard() {
   const { user } = useAuth()
-  const { complaints, bookings, resources, activities, updateBookingStatus } =
-    useCampusData()
+  const { scheduleNotificationSync } = useCampusData()
   const { addToast } = useUI()
 
-  const department = user?.department
+  const [dashboard, setDashboard] = useState(null)
+  const [pendingBookings, setPendingBookings] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
 
-  const deptComplaints = useMemo(
-    () =>
-      complaints.filter(
-        (c) => !department || c.department === department
-      ),
-    [complaints, department]
-  )
-
-  const pendingBookings = useMemo(
-    () => bookings.filter((b) => b.status === 'Pending'),
-    [bookings]
-  )
-
-  const stats = useMemo(() => {
-    const resolved = deptComplaints.filter((c) => c.status === 'Resolved').length
-    const availRes = resources.filter((r) => r.availability).length
+  const fetchDashboardData = useCallback(async () => {
+    const [statsRes, bookingsRes] = await Promise.all([
+      dashboardApi.getStats(),
+      bookingsApi.list({ status: 'Pending', limit: 6 }),
+    ])
     return {
-      deptComplaints: deptComplaints.length,
-      pendingApprovals: pendingBookings.length,
-      resolved,
-      availRes,
+      dashboard: statsRes.data,
+      bookings: bookingsRes.data || [],
     }
-  }, [deptComplaints, pendingBookings, resources])
+  }, [])
 
-  const categoryData = useMemo(
-    () =>
-      COMPLAINT_CATEGORIES.map((cat) => ({
-        label: cat,
-        count: deptComplaints.filter((c) => c.category === cat).length,
-      })),
-    [deptComplaints]
-  )
-
-  const handleDecision = (bookingId, status) => {
-    const res = updateBookingStatus(bookingId, status, user?.name)
-    if (!res.ok) {
-      addToast(res.error, 'danger')
-      return
+  const loadDashboard = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const next = await fetchDashboardData()
+      setDashboard(next.dashboard)
+      setPendingBookings(next.bookings)
+    } catch (err) {
+      setError(err.message || 'Failed to load faculty dashboard.')
+    } finally {
+      setLoading(false)
     }
-    addToast(`Booking ${bookingId} marked as ${status}.`, 'success')
+  }, [fetchDashboardData])
+
+  useEffect(() => {
+    let active = true
+    fetchDashboardData()
+      .then((next) => {
+        if (!active) return
+        setDashboard(next.dashboard)
+        setPendingBookings(next.bookings)
+        setError(null)
+      })
+      .catch((err) => {
+        if (!active) return
+        setError(err.message || 'Failed to load faculty dashboard.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [fetchDashboardData])
+
+  const handleDecision = async (bookingId, bookingCode, status) => {
+    try {
+      await bookingsApi.updateStatus(bookingId, status)
+      addToast(`Booking ${bookingCode} marked as ${status}.`, 'success')
+      await loadDashboard()
+      scheduleNotificationSync()
+    } catch (err) {
+      addToast(err.message || 'Could not update booking.', 'danger')
+    }
   }
+
+  const summary = dashboard?.summary || {}
+  const categoryData = dashboard?.complaintsByCategory || []
+  const activities = dashboard?.recentActivities || []
 
   return (
     <AppLayout
@@ -93,115 +116,139 @@ export default function FacultyDashboard() {
         </div>
       </div>
 
-      <div className="stats-grid">
-        <StatCard
-          label="Department Complaints"
-          value={stats.deptComplaints}
-          meta={`Scoped to ${user?.department}`}
-          icon={MessageSquareWarning}
-          tone="primary"
-        />
-        <StatCard
-          label="Pending Approvals"
-          value={stats.pendingApprovals}
-          meta="Booking requests awaiting review"
-          icon={ClipboardCheck}
-          tone="warning"
-        />
-        <StatCard
-          label="Resolved Issues"
-          value={stats.resolved}
-          meta="Completed in department"
-          icon={CheckCircle2}
-          tone="success"
-        />
-        <StatCard
-          label="Available Resources"
-          value={stats.availRes}
-          meta={`Out of ${resources.length} campus assets`}
-          icon={Building2}
-          tone="info"
-        />
-      </div>
+      {error && (
+        <div className="alert-banner danger" role="alert">
+          <AlertCircle size={18} aria-hidden="true" />
+          <span style={{ flex: 1 }}>{error}</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={loadDashboard}
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
-      <div className="dashboard-grid">
-        <Card
-          title="Booking Requests Awaiting Approval"
-          subtitle="Approve or reject with automatic double-booking prevention"
-          actions={
-            <Link to="/resources" className="btn btn-ghost btn-sm">
-              Open Resources
-            </Link>
-          }
-        >
-          {pendingBookings.length === 0 ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color: 'var(--text-muted)' }}>
-              <Clock size={18} aria-hidden="true" />
-              <span>No pending booking approvals right now.</span>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-              {pendingBookings.map((b) => (
-                <div
-                  key={b.id}
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '0.75rem',
-                    padding: '0.85rem',
-                    borderRadius: 'var(--radius-md)',
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <div>
-                    <p style={{ fontWeight: 700, fontSize: '0.92rem' }}>
-                      {b.resourceName}
-                    </p>
-                    <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                      {b.userName} ({b.department}) • {b.purpose}
-                    </p>
-                    <p style={{ fontSize: '0.77rem', color: 'var(--text-muted)' }}>
-                      {formatDateTime(b.startTime)} – {formatDateTime(b.endTime)}
-                    </p>
-                  </div>
-                  <div className="toolbar">
-                    <StatusBadge status={b.status} />
-                    <button
-                      type="button"
-                      className="btn btn-success btn-sm"
-                      onClick={() => handleDecision(b.id, 'Approved')}
-                    >
-                      <Check size={14} aria-hidden="true" />
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      onClick={() => handleDecision(b.id, 'Rejected')}
-                    >
-                      <X size={14} aria-hidden="true" />
-                      Reject
-                    </button>
-                  </div>
+      {loading ? (
+        <PageLoader label="Loading department analytics..." />
+      ) : (
+        <>
+          <div className="stats-grid">
+            <StatCard
+              label="Department Complaints"
+              value={summary.totalComplaints ?? 0}
+              meta={`Scoped to ${user?.department}`}
+              icon={MessageSquareWarning}
+              tone="primary"
+            />
+            <StatCard
+              label="Pending Approvals"
+              value={summary.pendingBookings ?? 0}
+              meta="Booking requests awaiting review"
+              icon={ClipboardCheck}
+              tone="warning"
+            />
+            <StatCard
+              label="Resolved Issues"
+              value={summary.resolvedComplaints ?? 0}
+              meta="Completed in department"
+              icon={CheckCircle2}
+              tone="success"
+            />
+            <StatCard
+              label="Available Resources"
+              value={summary.availableResources ?? 0}
+              meta={`Out of ${summary.totalResources ?? 0} campus assets`}
+              icon={Building2}
+              tone="info"
+            />
+          </div>
+
+          <div className="dashboard-grid">
+            <Card
+              title="Booking Requests Awaiting Approval"
+              subtitle="Approve or reject with automatic double-booking prevention"
+              actions={
+                <Link to="/resources" className="btn btn-ghost btn-sm">
+                  Open Resources
+                </Link>
+              }
+            >
+              {pendingBookings.length === 0 ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color: 'var(--text-muted)' }}>
+                  <Clock size={18} aria-hidden="true" />
+                  <span>No pending booking approvals right now.</span>
                 </div>
-              ))}
-            </div>
-          )}
-        </Card>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                  {pendingBookings.map((b) => (
+                    <div
+                      key={b._id}
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.75rem',
+                        padding: '0.85rem',
+                        borderRadius: 'var(--radius-md)',
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      <div>
+                        <p style={{ fontWeight: 700, fontSize: '0.92rem' }}>
+                          {b.resourceId?.name || 'Campus Resource'}
+                        </p>
+                        <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                          {b.userId?.name || 'Student'} ({b.department}) • {b.purpose}
+                        </p>
+                        <p style={{ fontSize: '0.77rem', color: 'var(--text-muted)' }}>
+                          {formatDateTime(b.startTime)} – {formatDateTime(b.endTime)}
+                        </p>
+                      </div>
+                      <div className="toolbar">
+                        <StatusBadge status={b.status} />
+                        <button
+                          type="button"
+                          className="btn btn-success btn-sm"
+                          onClick={() =>
+                            handleDecision(b._id, b.bookingCode, 'Approved')
+                          }
+                        >
+                          <Check size={14} aria-hidden="true" />
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() =>
+                            handleDecision(b._id, b.bookingCode, 'Rejected')
+                          }
+                        >
+                          <X size={14} aria-hidden="true" />
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
 
-        <Card title="Department Complaints by Category" subtitle="Issue distribution">
-          <CategoryBarChart
-            data={categoryData}
-            caption={`Complaints logged under ${user?.department}.`}
-          />
-        </Card>
-      </div>
+            <Card title="Department Complaints by Category" subtitle="Issue distribution">
+              <CategoryBarChart
+                data={categoryData}
+                caption={`Complaints logged under ${user?.department}.`}
+              />
+            </Card>
+          </div>
 
-      <Card title="Recent Campus Activity" subtitle="Latest operational log">
-        <ActivityFeed items={activities.slice(0, 5)} />
-      </Card>
+          <Card title="Recent Campus Activity" subtitle="Latest operational log">
+            <ActivityFeed items={activities} />
+          </Card>
+        </>
+      )}
     </AppLayout>
   )
 }

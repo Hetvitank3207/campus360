@@ -21,8 +21,12 @@ async function findConflictingBooking(
   return Booking.findOne(query).populate('userId', 'name email')
 }
 
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 async function listBookings(req, res) {
-  const { page = 1, limit = 10, status, resourceId } = req.query
+  const { page = 1, limit = 10, status, resourceId, search = '' } = req.query
   const filter = {}
 
   if (req.user.role === 'student') {
@@ -30,6 +34,20 @@ async function listBookings(req, res) {
   }
   if (status && status !== 'All') filter.status = status
   if (resourceId) filter.resourceId = resourceId
+
+  if (search.trim()) {
+    const regex = new RegExp(escapeRegex(search.trim()), 'i')
+    const matchingResources = await Resource.find({ name: regex })
+      .select('_id')
+      .lean()
+    const resourceIds = matchingResources.map((r) => r._id)
+    filter.$or = [
+      { bookingCode: regex },
+      { purpose: regex },
+      { department: regex },
+      ...(resourceIds.length ? [{ resourceId: { $in: resourceIds } }] : []),
+    ]
+  }
 
   const pageNum = Math.max(1, Number(page) || 1)
   const limitNum = Math.min(50, Math.max(1, Number(limit) || 10))

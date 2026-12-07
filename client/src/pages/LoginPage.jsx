@@ -3,14 +3,19 @@ import { Link, useNavigate } from 'react-router-dom'
 import { AlertCircle, ShieldCheck } from 'lucide-react'
 import { FormField } from '../components/common/FormField'
 import { useAuth } from '../hooks/useAuth'
-import { useCampusData } from '../hooks/useCampusData'
 import { useUI } from '../hooks/useUI'
 import { getDashboardPathForRole } from '../utils/formatters'
 
 export default function LoginPage() {
-  const { login, loginWithDemoRole, isAuthenticated, user, error, clearError } =
-    useAuth()
-  const { users } = useCampusData()
+  const {
+    login,
+    loginWithDemoRole,
+    isAuthenticated,
+    user,
+    loading,
+    error,
+    clearError,
+  } = useAuth()
   const { addToast } = useUI()
   const navigate = useNavigate()
 
@@ -25,17 +30,17 @@ export default function LoginPage() {
     return () => clearError()
   }, [isAuthenticated, user, navigate, clearError])
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
-    const res = login(email, password, users)
+    const res = await login(email, password)
     if (res.ok) {
       addToast(`Welcome back, ${res.user.name}!`, 'success')
       navigate(getDashboardPathForRole(res.user.role), { replace: true })
     }
   }
 
-  const handleDemoLogin = (role) => {
-    const res = loginWithDemoRole(role, users)
+  const handleDemoLogin = async (role) => {
+    const res = await loginWithDemoRole(role)
     if (res.ok) {
       addToast(`Signed in as ${res.user.name} (${role})`, 'success')
       navigate(getDashboardPathForRole(res.user.role), { replace: true })
@@ -80,7 +85,7 @@ export default function LoginPage() {
           {[
             { title: 'Role Dashboards', desc: 'Student, Faculty & Admin portals' },
             { title: 'Zero Double-Booking', desc: 'Overlap-aware slot scheduling' },
-            { title: 'Live Alerts', desc: 'Status & approval notifications' },
+            { title: 'Async Alerts', desc: 'Event-driven MongoDB notifications' },
           ].map((item) => (
             <div
               key={item.title}
@@ -106,7 +111,7 @@ export default function LoginPage() {
             Sign in to Campus360
           </h1>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBlock: '0.35rem 1.35rem' }}>
-            Enter your campus credentials or try a role preview below.
+            Sign in with your MongoDB-backed account or seeded demo roles.
           </p>
 
           {error && (
@@ -145,8 +150,13 @@ export default function LoginPage() {
               )}
             </FormField>
 
-            <button type="submit" className="btn btn-primary" style={{ inlineSize: '100%' }}>
-              Sign In
+            <button
+              type="submit"
+              className="btn btn-primary"
+              style={{ inlineSize: '100%' }}
+              disabled={loading}
+            >
+              {loading ? 'Signing in...' : 'Sign In'}
             </button>
           </form>
 
@@ -168,12 +178,13 @@ export default function LoginPage() {
               }}
             >
               <ShieldCheck size={15} aria-hidden="true" />
-              Quick Role Demo Access
+              Seeded Demo Accounts (run server seed first)
             </p>
             <div className="demo-roles">
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
+                disabled={loading}
                 onClick={() => handleDemoLogin('student')}
               >
                 Student
@@ -181,6 +192,7 @@ export default function LoginPage() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
+                disabled={loading}
                 onClick={() => handleDemoLogin('faculty')}
               >
                 Faculty
@@ -188,6 +200,7 @@ export default function LoginPage() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
+                disabled={loading}
                 onClick={() => handleDemoLogin('admin')}
               >
                 Admin

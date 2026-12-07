@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Bell, Menu, Moon, RotateCcw, Sun } from 'lucide-react'
+import { Bell, Menu, Moon, RefreshCw, Sun } from 'lucide-react'
 import { useAuth } from '../../hooks/useAuth'
 import { useCampusData } from '../../hooks/useCampusData'
 import { useUI } from '../../hooks/useUI'
@@ -9,15 +9,15 @@ import { RoleBadge } from '../common/Badge'
 
 export const Navbar = memo(function Navbar({ title, subtitle }) {
   const { user } = useAuth()
-  const { notifications, markNotificationRead, resetDemoData } = useCampusData()
-  const { theme, toggleTheme, setSidebarOpen, addToast } = useUI()
+  const {
+    notifications,
+    unreadCount,
+    markNotificationRead,
+    refreshNotifications,
+  } = useCampusData()
+  const { theme, toggleTheme, setSidebarOpen } = useUI()
   const [notifOpen, setNotifOpen] = useState(false)
   const popoverRef = useRef(null)
-
-  const userNotifications = notifications.filter(
-    (n) => n.userId === user?.id || n.targetRole === user?.role
-  )
-  const unreadCount = userNotifications.filter((n) => !n.isRead).length
 
   useEffect(() => {
     const handleOutside = (e) => {
@@ -59,14 +59,11 @@ export const Navbar = memo(function Navbar({ title, subtitle }) {
         <button
           type="button"
           className="icon-btn"
-          onClick={() => {
-            resetDemoData()
-            addToast('Demo data reset to initial Campus360 seed.', 'info')
-          }}
-          aria-label="Reset demo data"
-          title="Reset demo data"
+          onClick={refreshNotifications}
+          aria-label="Refresh notifications"
+          title="Refresh notifications"
         >
-          <RotateCcw size={17} aria-hidden="true" />
+          <RefreshCw size={17} aria-hidden="true" />
         </button>
 
         <button
@@ -88,7 +85,10 @@ export const Navbar = memo(function Navbar({ title, subtitle }) {
             className="icon-btn"
             aria-expanded={notifOpen}
             aria-label={`Notifications (${unreadCount} unread)`}
-            onClick={() => setNotifOpen((prev) => !prev)}
+            onClick={() => {
+              setNotifOpen((prev) => !prev)
+              refreshNotifications()
+            }}
           >
             <Bell size={18} aria-hidden="true" />
             {unreadCount > 0 && <span className="notif-dot" aria-hidden="true" />}
@@ -109,26 +109,29 @@ export const Navbar = memo(function Navbar({ title, subtitle }) {
                 </Link>
               </div>
               <div className="notif-dropdown-list">
-                {userNotifications.length === 0 ? (
+                {notifications.length === 0 ? (
                   <p style={{ padding: '1rem', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
                     You are all caught up.
                   </p>
                 ) : (
-                  userNotifications.slice(0, 5).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`notif-item ${!item.isRead ? 'unread' : ''}`}
-                      onClick={() => markNotificationRead(item.id)}
-                    >
-                      <span style={{ fontSize: '0.83rem', fontWeight: item.isRead ? 400 : 600 }}>
-                        {item.message}
-                      </span>
-                      <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                        {formatDateTime(item.createdAt)}
-                      </span>
-                    </button>
-                  ))
+                  notifications.slice(0, 5).map((item) => {
+                    const id = item._id || item.id
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`notif-item ${!item.isRead ? 'unread' : ''}`}
+                        onClick={() => markNotificationRead(id)}
+                      >
+                        <span style={{ fontSize: '0.83rem', fontWeight: item.isRead ? 400 : 600 }}>
+                          {item.message}
+                        </span>
+                        <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                          {formatDateTime(item.createdAt)}
+                        </span>
+                      </button>
+                    )
+                  })
                 )}
               </div>
             </div>

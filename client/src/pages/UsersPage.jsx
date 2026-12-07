@@ -1,50 +1,67 @@
-import { useMemo, useState } from 'react'
-import { Search, UserCheck, UserX } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { AlertCircle, Search, UserCheck, UserX } from 'lucide-react'
 import { RoleBadge, StatusBadge } from '../components/common/Badge'
 import { Card } from '../components/common/Card'
 import { DataTable } from '../components/common/DataTable'
 import { Pagination } from '../components/common/Pagination'
 import { AppLayout } from '../components/layout/AppLayout'
-import { useAuth } from '../hooks/useAuth'
-import { useCampusData } from '../hooks/useCampusData'
-import { useUI } from '../hooks/useUI'
 import { USER_ROLES } from '../data/mockData'
+import { useAuth } from '../hooks/useAuth'
+import { useUI } from '../hooks/useUI'
+import { usersApi } from '../services/api'
 import { formatShortDate } from '../utils/formatters'
 
 const ITEMS_PER_PAGE = Number(import.meta.env.VITE_ITEMS_PER_PAGE) || 6
 
 export default function UsersPage() {
   const { user: currentUser } = useAuth()
-  const { users, toggleUserStatus, updateUserRole } = useCampusData()
   const { addToast } = useUI()
+
+  const [users, setUsers] = useState([])
+  const [totalItems, setTotalItems] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
 
   const [search, setSearch] = useState('')
   const [roleFilter, setRoleFilter] = useState('All')
   const [statusFilter, setStatusFilter] = useState('All')
   const [page, setPage] = useState(1)
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return users.filter((u) => {
-      if (roleFilter !== 'All' && u.role !== roleFilter) return false
-      if (statusFilter === 'Active' && !u.isActive) return false
-      if (statusFilter === 'Inactive' && u.isActive) return false
-      if (
-        q &&
-        !`${u.name} ${u.email} ${u.department}`.toLowerCase().includes(q)
-      ) {
-        return false
-      }
-      return true
-    })
-  }, [users, roleFilter, statusFilter, search])
+  const fetchUsers = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const isActiveParam =
+        statusFilter === 'Active'
+          ? 'true'
+          : statusFilter === 'Inactive'
+            ? 'false'
+            : undefined
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE))
-  const safePage = Math.min(page, totalPages)
-  const pagedUsers = useMemo(() => {
-    const start = (safePage - 1) * ITEMS_PER_PAGE
-    return filtered.slice(start, start + ITEMS_PER_PAGE)
-  }, [filtered, safePage])
+      const res = await usersApi.list({
+        page,
+        limit: ITEMS_PER_PAGE,
+        search: search.trim(),
+        role: roleFilter,
+        isActive: isActiveParam,
+      })
+      setUsers(res.data || [])
+      setTotalItems(res.pagination?.total ?? 0)
+    } catch (err) {
+      setError(err.message || 'Failed to load users.')
+    } finally {
+      setLoading(false)
+    }
+  }, [page, search, roleFilter, statusFilter])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      fetchUsers()
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [fetchUsers])
+
+  const currentUserId = currentUser?.id || currentUser?._id
 
   const columns = [
     {
@@ -71,10 +88,16 @@ export default function UsersPage() {
             style={{ inlineSize: 'auto', minBlockSize: '30px', padding: '0.2rem 0.5rem' }}
             aria-label={`Change role for ${row.name}`}
             value={row.role}
-            disabled={row.id === currentUser?.id}
-            onChange={(e) => {
-              updateUserRole(row.id, e.target.value)
-              addToast(`Updated ${row.name} role to ${e.target.value}.`, 'info')
+            disabled={row._id === currentUserId}
+            onChange={async (e) => {
+              const nextRole = e.target.value
+              try {
+                await usersApi.updateRole(row._id, nextRole)
+                addToast(`Updated ${row.name} role to ${nextRole}.`, 'info')
+                fetchUsers()
+              } catch (err) {
+                addToast(err.message, 'danger')
+              }
             }}
           >
             {USER_ROLES.map((r) => (
@@ -105,13 +128,18 @@ export default function UsersPage() {
         <button
           type="button"
           className={`btn btn-sm ${row.isActive ? 'btn-secondary' : 'btn-success'}`}
-          disabled={row.id === currentUser?.id}
-          onClick={() => {
-            toggleUserStatus(row.id)
-            addToast(
-              `${row.name} account ${row.isActive ? 'deactivated' : 'activated'}.`,
-              row.isActive ? 'warning' : 'success'
-            )
+          disabled={row._id === currentUserId}
+          onClick={async () => {
+            try {
+              await usersApi.toggleStatus(row._id, !row.isActive)
+              addToast(
+                `${row.name} account ${row.isActive ? 'deactivated' : 'activated'}.`,
+                row.isActive ? 'warning' : 'success'
+              )
+              fetchUsers()
+            } catch (err) {
+              addToast(err.message, 'danger')
+            }
           }}
         >
           {row.isActive ? (
@@ -144,6 +172,20 @@ export default function UsersPage() {
           </p>
         </div>
       </div>
+
+      {error && (
+        <div className="alert-banner danger" role="alert">
+          <AlertCircle size={18} aria-hidden="true" />
+          <span style={{ flex: 1 }}>{error}</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={fetchUsers}
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       <Card noBodyPadding>
         <div style={{ padding: '1rem 1.25rem', borderBlockEnd: '1px solid var(--border)' }}>
@@ -198,15 +240,22 @@ export default function UsersPage() {
           </div>
         </div>
 
-        <DataTable
-          caption="Registered Campus360 users"
-          columns={columns}
-          rows={pagedUsers}
-        />
+        {loading ? (
+          <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+            Loading users...
+          </div>
+        ) : (
+          <DataTable
+            caption="Registered Campus360 users"
+            columns={columns}
+            rows={users}
+            rowKey="_id"
+          />
+        )}
 
         <Pagination
-          currentPage={safePage}
-          totalItems={filtered.length}
+          currentPage={page}
+          totalItems={totalItems}
           itemsPerPage={ITEMS_PER_PAGE}
           onPageChange={setPage}
         />

@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  AlertCircle,
   AlertTriangle,
   CalendarPlus,
   Check,
@@ -16,25 +17,18 @@ import { FormField } from '../components/common/FormField'
 import { Modal } from '../components/common/Modal'
 import { Pagination } from '../components/common/Pagination'
 import { AppLayout } from '../components/layout/AppLayout'
+import { BOOKING_STATUSES, RESOURCE_TYPES } from '../data/mockData'
 import { useAuth } from '../hooks/useAuth'
 import { useCampusData } from '../hooks/useCampusData'
 import { useUI } from '../hooks/useUI'
-import { BOOKING_STATUSES, RESOURCE_TYPES } from '../data/mockData'
-import { formatDateTime, hasBookingConflict } from '../utils/formatters'
+import { bookingsApi, resourcesApi } from '../services/api'
+import { formatDateTime } from '../utils/formatters'
 
 const ITEMS_PER_PAGE = Number(import.meta.env.VITE_ITEMS_PER_PAGE) || 6
 
 export default function ResourcesPage() {
   const { user } = useAuth()
-  const {
-    resources,
-    bookings,
-    addResource,
-    updateResource,
-    deleteResource,
-    addBooking,
-    updateBookingStatus,
-  } = useCampusData()
+  const { scheduleNotificationSync } = useCampusData()
   const { addToast } = useUI()
 
   const [tab, setTab] = useState('resources')
@@ -43,9 +37,16 @@ export default function ResourcesPage() {
   const [bookingStatusFilter, setBookingStatusFilter] = useState('All')
   const [page, setPage] = useState(1)
 
+  const [resources, setResources] = useState([])
+  const [bookings, setBookings] = useState([])
+  const [totalBookings, setTotalBookings] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+
   const [bookModalOpen, setBookModalOpen] = useState(false)
   const [bookForm, setBookForm] = useState({
-    resourceId: resources[0]?.id || '',
+    resourceId: '',
     startTime: '2026-12-08T14:00',
     endTime: '2026-12-08T16:00',
     purpose: '',
@@ -60,113 +61,152 @@ export default function ResourcesPage() {
     department: 'Computer Science',
   })
 
-  const filteredResources = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return resources.filter((r) => {
-      if (typeFilter !== 'All' && r.type !== typeFilter) return false
-      if (q && !`${r.name} ${r.location} ${r.type}`.toLowerCase().includes(q)) {
-        return false
-      }
-      return true
-    })
-  }, [resources, typeFilter, search])
+  const fetchResources = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await resourcesApi.list({
+        limit: 100,
+        search: tab === 'resources' ? search.trim() : '',
+        type: typeFilter,
+      })
+      const items = res.data || []
+      setResources(items)
+      setBookForm((prev) => ({
+        ...prev,
+        resourceId: prev.resourceId || items[0]?._id || '',
+      }))
+    } catch (err) {
+      setError(err.message || 'Failed to load resources.')
+    } finally {
+      setLoading(false)
+    }
+  }, [search, typeFilter, tab])
 
-  const filteredBookings = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return bookings.filter((b) => {
-      if (user?.role === 'student' && b.userId !== user.id) return false
-      if (bookingStatusFilter !== 'All' && b.status !== bookingStatusFilter) {
-        return false
-      }
-      if (
-        q &&
-        !`${b.id} ${b.resourceName} ${b.userName} ${b.purpose}`
-          .toLowerCase()
-          .includes(q)
-      ) {
-        return false
-      }
-      return true
-    })
-  }, [bookings, bookingStatusFilter, search, user])
+  const fetchBookings = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await bookingsApi.list({
+        page,
+        limit: ITEMS_PER_PAGE,
+        status: bookingStatusFilter,
+        search: tab === 'bookings' ? search.trim() : '',
+      })
+      setBookings(res.data || [])
+      setTotalBookings(res.pagination?.total ?? 0)
+    } catch (err) {
+      setError(err.message || 'Failed to load bookings.')
+    } finally {
+      setLoading(false)
+    }
+  }, [page, bookingStatusFilter, search, tab])
 
-  const totalBookingPages = Math.max(
-    1,
-    Math.ceil(filteredBookings.length / ITEMS_PER_PAGE)
-  )
-  const safePage = Math.min(page, totalBookingPages)
-  const pagedBookings = useMemo(() => {
-    const start = (safePage - 1) * ITEMS_PER_PAGE
-    return filteredBookings.slice(start, start + ITEMS_PER_PAGE)
-  }, [filteredBookings, safePage])
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (tab === 'resources') {
+        fetchResources()
+      } else {
+        fetchBookings()
+      }
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [tab, fetchResources, fetchBookings])
 
-  const liveConflict = useMemo(
-    () =>
-      hasBookingConflict(
-        bookings,
-        bookForm.resourceId,
-        bookForm.startTime,
-        bookForm.endTime
-      ),
-    [bookings, bookForm.resourceId, bookForm.startTime, bookForm.endTime]
-  )
+  const liveConflict = useMemo(() => {
+    if (!bookForm.resourceId || !bookForm.startTime || !bookForm.endTime) {
+      return null
+    }
+    const start = new Date(bookForm.startTime).getTime()
+    const end = new Date(bookForm.endTime).getTime()
+    if (Number.isNaN(start) || Number.isNaN(end) || end <= start) return null
+
+    return (
+      bookings.find((b) => {
+        const resId = b.resourceId?._id || b.resourceId
+        if (resId !== bookForm.resourceId || b.status !== 'Approved') {
+          return false
+        }
+        const bStart = new Date(b.startTime).getTime()
+        const bEnd = new Date(b.endTime).getTime()
+        return start < bEnd && end > bStart
+      }) || null
+    )
+  }, [bookings, bookForm.resourceId, bookForm.startTime, bookForm.endTime])
 
   const openBookFor = (resourceId) => {
-    setBookForm((prev) => ({
-      ...prev,
-      resourceId,
-    }))
+    setBookForm((prev) => ({ ...prev, resourceId }))
     setBookModalOpen(true)
   }
 
-  const handleBookSubmit = (e) => {
+  const handleBookSubmit = async (e) => {
     e.preventDefault()
-    const res = addBooking(bookForm, user)
-    if (!res.ok) {
-      addToast(res.error, 'danger')
-      return
+    setSubmitting(true)
+    try {
+      const res = await bookingsApi.create(bookForm)
+      addToast(
+        `Booking ${res.data.bookingCode} submitted for approval.`,
+        'success'
+      )
+      setBookForm((prev) => ({ ...prev, purpose: '' }))
+      setBookModalOpen(false)
+      setTab('bookings')
+      await fetchBookings()
+      scheduleNotificationSync()
+    } catch (err) {
+      addToast(err.message || 'Booking request failed.', 'danger')
+    } finally {
+      setSubmitting(false)
     }
-    addToast(`Booking ${res.booking.id} submitted for approval.`, 'success')
-    setBookForm((prev) => ({ ...prev, purpose: '' }))
-    setBookModalOpen(false)
-    setTab('bookings')
   }
 
-  const handleCreateResource = (e) => {
+  const handleCreateResource = async (e) => {
     e.preventDefault()
-    const created = addResource(resForm)
-    addToast(`Resource "${created.name}" added.`, 'success')
-    setResForm({
-      name: '',
-      type: 'Lab',
-      location: '',
-      capacity: 30,
-      department: 'Computer Science',
-    })
-    setResModalOpen(false)
+    setSubmitting(true)
+    try {
+      const res = await resourcesApi.create(resForm)
+      addToast(`Resource "${res.data.name}" added.`, 'success')
+      setResForm({
+        name: '',
+        type: 'Lab',
+        location: '',
+        capacity: 30,
+        department: 'Computer Science',
+      })
+      setResModalOpen(false)
+      await fetchResources()
+    } catch (err) {
+      addToast(err.message || 'Failed to add resource.', 'danger')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
-  const handleBookingDecision = (bookingId, status) => {
-    const res = updateBookingStatus(bookingId, status, user?.name)
-    if (!res.ok) {
-      addToast(res.error, 'danger')
-      return
+  const handleBookingDecision = async (bookingId, bookingCode, status) => {
+    try {
+      await bookingsApi.updateStatus(bookingId, status)
+      addToast(`Booking ${bookingCode} marked as ${status}.`, 'success')
+      await fetchBookings()
+      scheduleNotificationSync()
+    } catch (err) {
+      addToast(err.message || 'Could not update booking.', 'danger')
     }
-    addToast(`Booking ${bookingId} marked as ${status}.`, 'success')
   }
 
   const canApprove = user?.role === 'admin' || user?.role === 'faculty'
 
   const bookingColumns = [
     {
-      key: 'id',
+      key: 'bookingCode',
       label: 'Booking',
       render: (row) => (
         <div>
           <span style={{ fontWeight: 700, fontFamily: 'var(--font-mono)' }}>
-            {row.id}
+            {row.bookingCode}
           </span>
-          <p style={{ fontWeight: 600 }}>{row.resourceName}</p>
+          <p style={{ fontWeight: 600 }}>
+            {row.resourceId?.name || 'Campus Resource'}
+          </p>
           <p style={{ fontSize: '0.77rem', color: 'var(--text-muted)' }}>
             {row.purpose}
           </p>
@@ -174,11 +214,11 @@ export default function ResourcesPage() {
       ),
     },
     {
-      key: 'userName',
+      key: 'userId',
       label: 'Requested By',
       render: (row) => (
         <div>
-          <p style={{ fontWeight: 600 }}>{row.userName}</p>
+          <p style={{ fontWeight: 600 }}>{row.userId?.name || 'User'}</p>
           <p style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
             {row.department}
           </p>
@@ -208,7 +248,9 @@ export default function ResourcesPage() {
             <button
               type="button"
               className="btn btn-success btn-sm"
-              onClick={() => handleBookingDecision(row.id, 'Approved')}
+              onClick={() =>
+                handleBookingDecision(row._id, row.bookingCode, 'Approved')
+              }
             >
               <Check size={14} aria-hidden="true" />
               Approve
@@ -216,7 +258,9 @@ export default function ResourcesPage() {
             <button
               type="button"
               className="btn btn-danger btn-sm"
-              onClick={() => handleBookingDecision(row.id, 'Rejected')}
+              onClick={() =>
+                handleBookingDecision(row._id, row.bookingCode, 'Rejected')
+              }
             >
               <X size={14} aria-hidden="true" />
               Reject
@@ -239,7 +283,8 @@ export default function ResourcesPage() {
         <div>
           <h1 className="page-h1">Campus Resources & Bookings</h1>
           <p className="page-lead">
-            Browse available facilities, request time slots, and manage approvals.
+            Browse available facilities, request time slots, and prevent
+            overlapping bookings.
           </p>
         </div>
         <div className="toolbar">
@@ -247,6 +292,7 @@ export default function ResourcesPage() {
             type="button"
             className="btn btn-primary"
             onClick={() => setBookModalOpen(true)}
+            disabled={resources.length === 0}
           >
             <CalendarPlus size={16} aria-hidden="true" />
             Book Resource
@@ -264,6 +310,20 @@ export default function ResourcesPage() {
         </div>
       </div>
 
+      {error && (
+        <div className="alert-banner danger" role="alert">
+          <AlertCircle size={18} aria-hidden="true" />
+          <span style={{ flex: 1 }}>{error}</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={tab === 'resources' ? fetchResources : fetchBookings}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       <div className="toolbar" role="tablist" aria-label="Resource view switch">
         <button
           type="button"
@@ -279,10 +339,13 @@ export default function ResourcesPage() {
           role="tab"
           aria-selected={tab === 'bookings'}
           className={`btn ${tab === 'bookings' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setTab('bookings')}
+          onClick={() => {
+            setPage(1)
+            setTab('bookings')
+          }}
         >
           {user?.role === 'student' ? 'My Bookings' : 'Booking Queue'} (
-          {filteredBookings.length})
+          {totalBookings})
         </button>
       </div>
 
@@ -298,7 +361,7 @@ export default function ResourcesPage() {
                 placeholder={
                   tab === 'resources'
                     ? 'Search by resource name, type, or location...'
-                    : 'Search bookings by ID, resource, or requester...'
+                    : 'Search bookings by code, resource, or purpose...'
                 }
                 value={search}
                 onChange={(e) => {
@@ -345,17 +408,21 @@ export default function ResourcesPage() {
           </div>
         </div>
 
-        {tab === 'resources' ? (
+        {loading ? (
+          <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+            Loading {tab}...
+          </div>
+        ) : tab === 'resources' ? (
           <div className="card-body">
-            {filteredResources.length === 0 ? (
+            {resources.length === 0 ? (
               <p style={{ color: 'var(--text-muted)' }}>
                 No resources match your search criteria.
               </p>
             ) : (
               <div className="cards-grid">
-                {filteredResources.map((res) => (
+                {resources.map((res) => (
                   <article
-                    key={res.id}
+                    key={res._id}
                     className="card"
                     style={{ padding: '1.1rem', gap: '0.75rem' }}
                   >
@@ -402,7 +469,7 @@ export default function ResourcesPage() {
                         type="button"
                         className="btn btn-primary btn-sm"
                         disabled={!res.availability}
-                        onClick={() => openBookFor(res.id)}
+                        onClick={() => openBookFor(res._id)}
                       >
                         Book Slot
                       </button>
@@ -411,14 +478,19 @@ export default function ResourcesPage() {
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              updateResource(res.id, {
-                                availability: !res.availability,
-                              })
-                              addToast(
-                                `${res.name} marked ${!res.availability ? 'available' : 'unavailable'}.`,
-                                'info'
-                              )
+                            onClick={async () => {
+                              try {
+                                await resourcesApi.update(res._id, {
+                                  availability: !res.availability,
+                                })
+                                addToast(
+                                  `${res.name} marked ${!res.availability ? 'available' : 'unavailable'}.`,
+                                  'info'
+                                )
+                                fetchResources()
+                              } catch (err) {
+                                addToast(err.message, 'danger')
+                              }
                             }}
                           >
                             {res.availability ? 'Disable' : 'Enable'}
@@ -428,9 +500,14 @@ export default function ResourcesPage() {
                             className="btn btn-ghost btn-sm"
                             style={{ color: 'var(--danger)' }}
                             aria-label={`Delete ${res.name}`}
-                            onClick={() => {
-                              deleteResource(res.id)
-                              addToast(`${res.name} removed.`, 'warning')
+                            onClick={async () => {
+                              try {
+                                await resourcesApi.remove(res._id)
+                                addToast(`${res.name} removed.`, 'warning')
+                                fetchResources()
+                              } catch (err) {
+                                addToast(err.message, 'danger')
+                              }
                             }}
                           >
                             <Trash2 size={14} aria-hidden="true" />
@@ -448,11 +525,12 @@ export default function ResourcesPage() {
             <DataTable
               caption="Resource booking requests and approvals"
               columns={bookingColumns}
-              rows={pagedBookings}
+              rows={bookings}
+              rowKey="_id"
             />
             <Pagination
-              currentPage={safePage}
-              totalItems={filteredBookings.length}
+              currentPage={page}
+              totalItems={totalBookings}
               itemsPerPage={ITEMS_PER_PAGE}
               onPageChange={setPage}
             />
@@ -478,7 +556,7 @@ export default function ResourcesPage() {
                 }
               >
                 {resources.map((r) => (
-                  <option key={r.id} value={r.id} disabled={!r.availability}>
+                  <option key={r._id} value={r._id} disabled={!r.availability}>
                     {r.name} ({r.type}) {!r.availability ? '— Unavailable' : ''}
                   </option>
                 ))}
@@ -520,8 +598,8 @@ export default function ResourcesPage() {
             <div className="alert-banner warning" role="alert">
               <AlertTriangle size={18} aria-hidden="true" />
               <span>
-                Conflict detected with approved booking {liveConflict.id} (
-                {liveConflict.userName}). Choose another time slot.
+                Conflict detected with approved booking {liveConflict.bookingCode}.
+                Choose another time slot.
               </span>
             </div>
           )}
@@ -551,9 +629,9 @@ export default function ResourcesPage() {
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={Boolean(liveConflict)}
+              disabled={submitting || Boolean(liveConflict)}
             >
-              Submit Booking Request
+              {submitting ? 'Submitting...' : 'Submit Booking Request'}
             </button>
           </div>
         </form>
@@ -638,8 +716,8 @@ export default function ResourcesPage() {
             >
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary">
-              Save Resource
+            <button type="submit" className="btn btn-primary" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Resource'}
             </button>
           </div>
         </form>

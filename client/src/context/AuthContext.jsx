@@ -1,8 +1,22 @@
-import { useCallback, useMemo, useReducer } from 'react'
-import { INITIAL_USERS } from '../data/mockData'
+import { useCallback, useEffect, useMemo, useReducer } from 'react'
+import { authApi } from '../services/api'
 import { AuthContext } from './contexts'
 
 const AUTH_STORAGE_KEY = 'campus360_auth_session'
+
+const DEMO_CREDENTIALS = {
+  student: { email: 'aarav.student@campus360.edu', password: 'Password123!' },
+  faculty: { email: 'kavita.faculty@campus360.edu', password: 'Password123!' },
+  admin: { email: 'admin@campus360.edu', password: 'Password123!' },
+}
+
+function normalizeUser(user) {
+  if (!user) return null
+  return {
+    ...user,
+    id: user.id || user._id,
+  }
+}
 
 function loadInitialAuth() {
   try {
@@ -10,7 +24,7 @@ function loadInitialAuth() {
     if (!raw) return { user: null, token: null }
     const parsed = JSON.parse(raw)
     if (parsed?.user && parsed?.token) {
-      return { user: parsed.user, token: parsed.token }
+      return { user: normalizeUser(parsed.user), token: parsed.token }
     }
   } catch {
     // Ignore storage errors
@@ -24,6 +38,7 @@ const initialState = {
   user: savedSession.user,
   token: savedSession.token,
   isAuthenticated: Boolean(savedSession.user && savedSession.token),
+  initializing: Boolean(savedSession.token),
   loading: false,
   error: null,
 }
@@ -35,19 +50,33 @@ function authReducer(state, action) {
     case 'AUTH_SUCCESS':
       return {
         ...state,
-        user: action.payload.user,
+        user: normalizeUser(action.payload.user),
         token: action.payload.token,
         isAuthenticated: true,
+        initializing: false,
         loading: false,
         error: null,
       }
+    case 'AUTH_VERIFIED':
+      return {
+        ...state,
+        user: normalizeUser(action.payload),
+        isAuthenticated: true,
+        initializing: false,
+      }
     case 'AUTH_ERROR':
-      return { ...state, loading: false, error: action.payload }
+      return {
+        ...state,
+        loading: false,
+        initializing: false,
+        error: action.payload,
+      }
     case 'AUTH_LOGOUT':
       return {
         user: null,
         token: null,
         isAuthenticated: false,
+        initializing: false,
         loading: false,
         error: null,
       }
@@ -60,9 +89,12 @@ function authReducer(state, action) {
 
 function persistSession(user, token) {
   try {
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user, token }))
+    localStorage.setItem(
+      AUTH_STORAGE_KEY,
+      JSON.stringify({ user: normalizeUser(user), token })
+    )
   } catch {
-    // Ignore quota errors
+    // Ignore storage quota errors
   }
 }
 
@@ -77,77 +109,87 @@ function clearSession() {
 export function AuthProvider({ children }) {
   const [state, dispatch] = useReducer(authReducer, initialState)
 
-  const login = useCallback((email, password, knownUsers = INITIAL_USERS) => {
+  useEffect(() => {
+    let active = true
+    if (!state.token) return undefined
+
+    authApi
+      .me(state.token)
+      .then((res) => {
+        if (!active) return
+        persistSession(res.user, state.token)
+        dispatch({ type: 'AUTH_VERIFIED', payload: res.user })
+      })
+      .catch(() => {
+        if (!active) return
+        clearSession()
+        dispatch({ type: 'AUTH_LOGOUT' })
+      })
+
+    return () => {
+      active = false
+    }
+  }, [state.token])
+
+  const login = useCallback(async (email, password) => {
     dispatch({ type: 'AUTH_START' })
-    const normalizedEmail = email.trim().toLowerCase()
-    const matched = knownUsers.find(
-      (u) => u.email.toLowerCase() === normalizedEmail
-    )
-
-    if (!matched) {
+    try {
+      const res = await authApi.login({
+        email: email.trim(),
+        password,
+      })
+      const normalized = normalizeUser(res.user)
+      persistSession(normalized, res.token)
+      dispatch({
+        type: 'AUTH_SUCCESS',
+        payload: { user: normalized, token: res.token },
+      })
+      return { ok: true, user: normalized }
+    } catch (err) {
       dispatch({
         type: 'AUTH_ERROR',
-        payload: 'No account found with that email. Use a demo role below or register.',
+        payload: err.message || 'Sign in failed.',
       })
-      return { ok: false }
+      return { ok: false, error: err.message }
     }
-
-    if (!matched.isActive) {
-      dispatch({
-        type: 'AUTH_ERROR',
-        payload: 'This account has been deactivated by an administrator.',
-      })
-      return { ok: false }
-    }
-
-    if (!password || password.length < 4) {
-      dispatch({
-        type: 'AUTH_ERROR',
-        payload: 'Password must be at least 4 characters.',
-      })
-      return { ok: false }
-    }
-
-    const token = `mock-jwt-${matched.role}-${Date.now()}`
-    persistSession(matched, token)
-    dispatch({ type: 'AUTH_SUCCESS', payload: { user: matched, token } })
-    return { ok: true, user: matched }
   }, [])
 
-  const loginWithDemoRole = useCallback((role, knownUsers = INITIAL_USERS) => {
-    const demoUser = knownUsers.find((u) => u.role === role && u.isActive)
-    if (!demoUser) {
-      dispatch({ type: 'AUTH_ERROR', payload: `No active demo ${role} available.` })
-      return { ok: false }
-    }
-    const token = `mock-jwt-${demoUser.role}-${Date.now()}`
-    persistSession(demoUser, token)
-    dispatch({ type: 'AUTH_SUCCESS', payload: { user: demoUser, token } })
-    return { ok: true, user: demoUser }
-  }, [])
+  const loginWithDemoRole = useCallback(
+    async (role) => {
+      const creds = DEMO_CREDENTIALS[role]
+      if (!creds) {
+        dispatch({ type: 'AUTH_ERROR', payload: `Unknown demo role: ${role}` })
+        return { ok: false }
+      }
+      return login(creds.email, creds.password)
+    },
+    [login]
+  )
 
-  const register = useCallback(({ name, email, password, role, department }) => {
+  const register = useCallback(async ({ name, email, password, role, department }) => {
     dispatch({ type: 'AUTH_START' })
-    if (!name.trim() || !email.trim() || password.length < 6) {
+    try {
+      const res = await authApi.register({
+        name: name.trim(),
+        email: email.trim(),
+        password,
+        role: role || 'student',
+        department: department || 'Computer Science',
+      })
+      const normalized = normalizeUser(res.user)
+      persistSession(normalized, res.token)
+      dispatch({
+        type: 'AUTH_SUCCESS',
+        payload: { user: normalized, token: res.token },
+      })
+      return { ok: true, user: normalized }
+    } catch (err) {
       dispatch({
         type: 'AUTH_ERROR',
-        payload: 'Provide name, valid email, and a password of at least 6 characters.',
+        payload: err.message || 'Registration failed.',
       })
-      return { ok: false }
+      return { ok: false, error: err.message }
     }
-    const newUser = {
-      id: `u-${role}-${Date.now()}`,
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      role: role || 'student',
-      department: department || 'Computer Science',
-      isActive: true,
-      createdAt: new Date().toISOString(),
-    }
-    const token = `mock-jwt-${newUser.role}-${Date.now()}`
-    persistSession(newUser, token)
-    dispatch({ type: 'AUTH_SUCCESS', payload: { user: newUser, token } })
-    return { ok: true, user: newUser }
   }, [])
 
   const logout = useCallback(() => {

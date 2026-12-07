@@ -40,6 +40,7 @@ async function getDashboardStats(req, res) {
     categoryAgg,
     statusAgg,
     recentComplaints,
+    recentBookings,
     activeUsers,
     availableResources,
     totalResources,
@@ -61,6 +62,12 @@ async function getDashboardStats(req, res) {
       .limit(5)
       .populate('createdBy', 'name role')
       .lean(),
+    Booking.find(bookingMatch)
+      .sort({ updatedAt: -1 })
+      .limit(4)
+      .populate('resourceId', 'name')
+      .populate('userId', 'name')
+      .lean(),
     role === 'admin' ? User.countDocuments({ isActive: true }) : Promise.resolve(0),
     Resource.countDocuments({ availability: true }),
     Resource.countDocuments(),
@@ -80,6 +87,35 @@ async function getDashboardStats(req, res) {
     count: statusMap[st] || 0,
   }))
 
+  const recentActivities = [
+    ...recentComplaints.map((c) => ({
+      id: `cmp-${c._id}`,
+      title: `${c.ticketCode} (${c.status}): ${c.title}`,
+      actor: c.createdBy?.name || 'Campus User',
+      tone:
+        c.status === 'Resolved'
+          ? 'success'
+          : c.priority === 'Critical'
+            ? 'danger'
+            : 'info',
+      createdAt: c.updatedAt || c.createdAt,
+    })),
+    ...recentBookings.map((b) => ({
+      id: `bkg-${b._id}`,
+      title: `${b.bookingCode} (${b.status}): ${b.resourceId?.name || 'Resource'}`,
+      actor: b.userId?.name || 'Campus User',
+      tone:
+        b.status === 'Approved'
+          ? 'success'
+          : b.status === 'Rejected'
+            ? 'danger'
+            : 'warning',
+      createdAt: b.updatedAt || b.createdAt,
+    })),
+  ]
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .slice(0, 6)
+
   const payload = {
     summary: {
       totalComplaints,
@@ -95,6 +131,7 @@ async function getDashboardStats(req, res) {
     complaintsByCategory,
     complaintsByStatus,
     recentComplaints,
+    recentActivities,
   }
 
   appCache.set(cacheKey, payload)

@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { Edit3, Plus, Search, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { AlertCircle, Edit3, Plus, Search, Trash2 } from 'lucide-react'
 import { PriorityBadge, StatusBadge } from '../components/common/Badge'
 import { Card } from '../components/common/Card'
 import { DataTable } from '../components/common/DataTable'
@@ -7,15 +7,16 @@ import { FormField } from '../components/common/FormField'
 import { Modal } from '../components/common/Modal'
 import { Pagination } from '../components/common/Pagination'
 import { AppLayout } from '../components/layout/AppLayout'
-import { useAuth } from '../hooks/useAuth'
-import { useCampusData } from '../hooks/useCampusData'
-import { useUI } from '../hooks/useUI'
 import {
   COMPLAINT_CATEGORIES,
   COMPLAINT_PRIORITIES,
   COMPLAINT_STATUSES,
   STAFF_MEMBERS,
 } from '../data/mockData'
+import { useAuth } from '../hooks/useAuth'
+import { useCampusData } from '../hooks/useCampusData'
+import { useUI } from '../hooks/useUI'
+import { complaintsApi } from '../services/api'
 import { formatShortDate } from '../utils/formatters'
 
 const ITEMS_PER_PAGE = Number(import.meta.env.VITE_ITEMS_PER_PAGE) || 6
@@ -30,9 +31,13 @@ const EMPTY_FORM = {
 
 export default function ComplaintsPage() {
   const { user } = useAuth()
-  const { complaints, addComplaint, updateComplaint, deleteComplaint } =
-    useCampusData()
+  const { scheduleNotificationSync } = useCampusData()
   const { addToast } = useUI()
+
+  const [complaints, setComplaints] = useState([])
+  const [totalItems, setTotalItems] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
 
   const [search, setSearch] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('All')
@@ -43,50 +48,60 @@ export default function ComplaintsPage() {
 
   const [createOpen, setCreateOpen] = useState(false)
   const [createForm, setCreateForm] = useState(EMPTY_FORM)
+  const [submitting, setSubmitting] = useState(false)
 
   const [editing, setEditing] = useState(null)
   const [editForm, setEditForm] = useState(null)
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return complaints.filter((c) => {
-      if (scopeMine && c.createdBy !== user?.id) return false
-      if (categoryFilter !== 'All' && c.category !== categoryFilter) return false
-      if (priorityFilter !== 'All' && c.priority !== priorityFilter) return false
-      if (statusFilter !== 'All' && c.status !== statusFilter) return false
-      if (
-        q &&
-        !`${c.id} ${c.title} ${c.location} ${c.createdByName} ${c.assignedTo}`
-          .toLowerCase()
-          .includes(q)
-      ) {
-        return false
-      }
-      return true
-    })
-  }, [
-    complaints,
-    scopeMine,
-    user?.id,
-    categoryFilter,
-    priorityFilter,
-    statusFilter,
-    search,
-  ])
+  const fetchComplaints = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await complaintsApi.list({
+        page,
+        limit: ITEMS_PER_PAGE,
+        search: search.trim(),
+        category: categoryFilter,
+        priority: priorityFilter,
+        status: statusFilter,
+        mine: scopeMine ? 'true' : undefined,
+      })
+      setComplaints(res.data || [])
+      setTotalItems(res.pagination?.total ?? 0)
+    } catch (err) {
+      setError(err.message || 'Failed to load complaints.')
+    } finally {
+      setLoading(false)
+    }
+  }, [page, search, categoryFilter, priorityFilter, statusFilter, scopeMine])
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE))
-  const safePage = Math.min(page, totalPages)
-  const pagedRows = useMemo(() => {
-    const start = (safePage - 1) * ITEMS_PER_PAGE
-    return filtered.slice(start, start + ITEMS_PER_PAGE)
-  }, [filtered, safePage])
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      fetchComplaints()
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [fetchComplaints])
 
-  const handleCreate = (e) => {
+  const handleCreate = async (e) => {
     e.preventDefault()
-    const created = addComplaint(createForm, user)
-    addToast(`Complaint ${created.id} submitted.`, 'success')
-    setCreateForm(EMPTY_FORM)
-    setCreateOpen(false)
+    setSubmitting(true)
+    try {
+      const res = await complaintsApi.create(createForm)
+      const created = res.data
+      addToast(
+        `Complaint ${created.ticketCode || created._id} submitted.`,
+        'success'
+      )
+      setCreateForm(EMPTY_FORM)
+      setCreateOpen(false)
+      setPage(1)
+      await fetchComplaints()
+      scheduleNotificationSync()
+    } catch (err) {
+      addToast(err.message || 'Failed to create complaint.', 'danger')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const openEdit = (complaint) => {
@@ -98,35 +113,50 @@ export default function ComplaintsPage() {
       priority: complaint.priority,
       location: complaint.location,
       status: complaint.status,
-      assignedTo: complaint.assignedTo || '',
+      assignedStaffName: complaint.assignedStaffName || '',
     })
   }
 
-  const handleUpdate = (e) => {
+  const handleUpdate = async (e) => {
     e.preventDefault()
-    updateComplaint(editing.id, editForm, user?.name)
-    addToast(`Complaint ${editing.id} updated.`, 'success')
-    setEditing(null)
+    setSubmitting(true)
+    try {
+      await complaintsApi.update(editing._id, editForm)
+      addToast(`Complaint ${editing.ticketCode} updated.`, 'success')
+      setEditing(null)
+      await fetchComplaints()
+      scheduleNotificationSync()
+    } catch (err) {
+      addToast(err.message || 'Failed to update complaint.', 'danger')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
-  const handleDelete = (complaint) => {
-    deleteComplaint(complaint.id, user?.name)
-    addToast(`Complaint ${complaint.id} removed.`, 'warning')
+  const handleDelete = async (complaint) => {
+    try {
+      await complaintsApi.remove(complaint._id)
+      addToast(`Complaint ${complaint.ticketCode} deleted.`, 'warning')
+      await fetchComplaints()
+    } catch (err) {
+      addToast(err.message || 'Failed to delete complaint.', 'danger')
+    }
   }
 
   const canModify = (row) => {
     if (user?.role === 'admin') return true
-    return row.createdBy === user?.id && row.status === 'Open'
+    const creatorId = row.createdBy?._id || row.createdBy
+    return creatorId === (user?.id || user?._id) && row.status === 'Open'
   }
 
   const columns = [
     {
-      key: 'id',
+      key: 'ticketCode',
       label: 'Ticket',
       render: (row) => (
         <div>
           <span style={{ fontWeight: 700, fontFamily: 'var(--font-mono)' }}>
-            {row.id}
+            {row.ticketCode}
           </span>
           <p style={{ fontSize: '0.84rem', fontWeight: 600, marginBlockStart: '0.1rem' }}>
             {row.title}
@@ -149,17 +179,19 @@ export default function ComplaintsPage() {
       render: (row) => <StatusBadge status={row.status} />,
     },
     {
-      key: 'assignedTo',
+      key: 'assignedStaffName',
       label: 'Assigned Staff',
       render: (row) =>
-        row.assignedTo || <span style={{ color: 'var(--text-muted)' }}>Unassigned</span>,
+        row.assignedStaffName || (
+          <span style={{ color: 'var(--text-muted)' }}>Unassigned</span>
+        ),
     },
     {
       key: 'createdAt',
       label: 'Reported',
       render: (row) => (
         <div>
-          <p style={{ fontSize: '0.84rem' }}>{row.createdByName}</p>
+          <p style={{ fontSize: '0.84rem' }}>{row.createdBy?.name || 'User'}</p>
           <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
             {formatShortDate(row.createdAt)}
           </p>
@@ -177,7 +209,7 @@ export default function ComplaintsPage() {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() => openEdit(row)}
-                aria-label={`Edit ${row.id}`}
+                aria-label={`Edit ${row.ticketCode}`}
               >
                 <Edit3 size={14} aria-hidden="true" />
                 {user?.role === 'admin' ? 'Manage' : 'Edit'}
@@ -186,7 +218,7 @@ export default function ComplaintsPage() {
                 type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={() => handleDelete(row)}
-                aria-label={`Delete ${row.id}`}
+                aria-label={`Delete ${row.ticketCode}`}
                 style={{ color: 'var(--danger)' }}
               >
                 <Trash2 size={14} aria-hidden="true" />
@@ -211,7 +243,7 @@ export default function ComplaintsPage() {
         <div>
           <h1 className="page-h1">Campus Complaints</h1>
           <p className="page-lead">
-            Filter tickets by category, priority, or status across campus blocks.
+            Server-side search, filtering, and pagination connected to MongoDB.
           </p>
         </div>
         <button
@@ -224,6 +256,20 @@ export default function ComplaintsPage() {
         </button>
       </div>
 
+      {error && (
+        <div className="alert-banner danger" role="alert">
+          <AlertCircle size={18} aria-hidden="true" />
+          <span style={{ flex: 1 }}>{error}</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={fetchComplaints}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       <Card noBodyPadding>
         <div style={{ padding: '1rem 1.25rem', borderBlockEnd: '1px solid var(--border)' }}>
           <div className="toolbar">
@@ -233,7 +279,7 @@ export default function ComplaintsPage() {
                 type="search"
                 className="input"
                 aria-label="Search complaints"
-                placeholder="Search by ID, title, location, or staff..."
+                placeholder="Search by ticket code, title, location, or staff..."
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value)
@@ -311,15 +357,22 @@ export default function ComplaintsPage() {
           </div>
         </div>
 
-        <DataTable
-          caption="Campus complaints queue"
-          columns={columns}
-          rows={pagedRows}
-        />
+        {loading ? (
+          <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+            Loading complaints...
+          </div>
+        ) : (
+          <DataTable
+            caption="Campus complaints queue"
+            columns={columns}
+            rows={complaints}
+            rowKey="_id"
+          />
+        )}
 
         <Pagination
-          currentPage={safePage}
-          totalItems={filtered.length}
+          currentPage={page}
+          totalItems={totalItems}
           itemsPerPage={ITEMS_PER_PAGE}
           onPageChange={setPage}
         />
@@ -424,8 +477,8 @@ export default function ComplaintsPage() {
             >
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary">
-              Submit Complaint
+            <button type="submit" className="btn btn-primary" disabled={submitting}>
+              {submitting ? 'Submitting...' : 'Submit Complaint'}
             </button>
           </div>
         </form>
@@ -434,7 +487,7 @@ export default function ComplaintsPage() {
       <Modal
         isOpen={Boolean(editing)}
         onClose={() => setEditing(null)}
-        title={editing ? `Manage ${editing.id}` : 'Manage Complaint'}
+        title={editing ? `Manage ${editing.ticketCode}` : 'Manage Complaint'}
       >
         {editForm && (
           <form onSubmit={handleUpdate} className="form-grid">
@@ -518,9 +571,12 @@ export default function ComplaintsPage() {
                     <select
                       {...props}
                       className="select"
-                      value={editForm.assignedTo}
+                      value={editForm.assignedStaffName}
                       onChange={(e) =>
-                        setEditForm({ ...editForm, assignedTo: e.target.value })
+                        setEditForm({
+                          ...editForm,
+                          assignedStaffName: e.target.value,
+                        })
                       }
                     >
                       <option value="">Unassigned</option>
@@ -570,8 +626,8 @@ export default function ComplaintsPage() {
               >
                 Cancel
               </button>
-              <button type="submit" className="btn btn-primary">
-                Save Changes
+              <button type="submit" className="btn btn-primary" disabled={submitting}>
+                {submitting ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </form>

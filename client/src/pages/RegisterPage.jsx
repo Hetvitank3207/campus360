@@ -3,13 +3,12 @@ import { Link, useNavigate } from 'react-router-dom'
 import { AlertCircle } from 'lucide-react'
 import { FormField } from '../components/common/FormField'
 import { useAuth } from '../hooks/useAuth'
-import { useCampusData } from '../hooks/useCampusData'
 import { useUI } from '../hooks/useUI'
 import { getDashboardPathForRole } from '../utils/formatters'
 
 export default function RegisterPage() {
-  const { register, isAuthenticated, user, error, clearError } = useAuth()
-  const { registerUserRecord } = useCampusData()
+  const { register, isAuthenticated, user, loading, error, clearError } =
+    useAuth()
   const { addToast } = useUI()
   const navigate = useNavigate()
 
@@ -29,11 +28,10 @@ export default function RegisterPage() {
     return () => clearError()
   }, [isAuthenticated, user, navigate, clearError])
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
-    const res = register(form)
+    const res = await register(form)
     if (res.ok) {
-      registerUserRecord(res.user)
       addToast('Account created successfully!', 'success')
       navigate(getDashboardPathForRole(res.user.role), { replace: true })
     }
@@ -61,13 +59,12 @@ export default function RegisterPage() {
             Join Your Campus Operations Network.
           </h1>
           <p style={{ color: '#cbd5e1', maxInlineSize: '46ch', fontSize: '1rem' }}>
-            Create a Student, Faculty, or Administrator profile to submit
-            complaints, book campus facilities, and stay synced with real-time
-            updates.
+            Create a Student, Faculty, or Administrator profile backed by JWT
+            authentication and MongoDB persistence.
           </p>
         </div>
         <p style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
-          Phase 1 Frontend Preview • Protected Role-Based Routing
+          Full-Stack Campus360 • Protected Role-Based Routing
         </p>
       </section>
 
@@ -168,8 +165,13 @@ export default function RegisterPage() {
               )}
             </FormField>
 
-            <button type="submit" className="btn btn-primary" style={{ inlineSize: '100%' }}>
-              Create Account
+            <button
+              type="submit"
+              className="btn btn-primary"
+              style={{ inlineSize: '100%' }}
+              disabled={loading}
+            >
+              {loading ? 'Creating account...' : 'Create Account'}
             </button>
           </form>
 

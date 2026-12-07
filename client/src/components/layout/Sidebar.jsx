@@ -16,14 +16,10 @@ import { getDashboardPathForRole, getInitials } from '../../utils/formatters'
 
 export const Sidebar = memo(function Sidebar() {
   const { user, logout } = useAuth()
-  const { notifications } = useCampusData()
+  const { unreadCount } = useCampusData()
   const { sidebarOpen, setSidebarOpen } = useUI()
 
   if (!user) return null
-
-  const unreadCount = notifications.filter(
-    (n) => !n.isRead && (n.userId === user.id || n.targetRole === user.role)
-  ).length
 
   const navItems = [
     {
