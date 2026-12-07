@@ -25,7 +25,7 @@ export default function AdminDashboard() {
 
   const fetchDashboardData = useCallback(async () => {
     const [statsRes, resourcesRes] = await Promise.all([
-      dashboardApi.getStats(),
+      dashboardApi.getAdminStats(),
       resourcesApi.list({ limit: 4 }),
     ])
     return {

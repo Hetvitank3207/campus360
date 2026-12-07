@@ -5,32 +5,27 @@ const Resource = require('../models/Resource')
 const User = require('../models/User')
 const { appCache } = require('../utils/cache')
 
-async function getDashboardStats(req, res) {
-  const { _id, role, department } = req.user
+async function buildDashboardStatsForScope({ scopeRole, userId, department }) {
   const cacheKey =
-    role === 'admin'
+    scopeRole === 'admin'
       ? 'dashboard:admin'
-      : role === 'faculty'
+      : scopeRole === 'faculty'
         ? `dashboard:faculty:${department}`
-        : `dashboard:student:${_id}`
+        : `dashboard:student:${userId}`
 
   const cached = appCache.get(cacheKey)
   if (cached) {
-    return res.json({
-      success: true,
-      cached: true,
-      data: cached,
-    })
+    return { cached: true, data: cached }
   }
 
   const complaintMatch =
-    role === 'student'
-      ? { createdBy: _id }
-      : role === 'faculty'
+    scopeRole === 'student'
+      ? { createdBy: userId }
+      : scopeRole === 'faculty'
         ? { department }
         : {}
 
-  const bookingMatch = role === 'student' ? { userId: _id } : {}
+  const bookingMatch = scopeRole === 'student' ? { userId } : {}
 
   const [
     totalComplaints,
@@ -68,7 +63,9 @@ async function getDashboardStats(req, res) {
       .populate('resourceId', 'name')
       .populate('userId', 'name')
       .lean(),
-    role === 'admin' ? User.countDocuments({ isActive: true }) : Promise.resolve(0),
+    scopeRole === 'admin'
+      ? User.countDocuments({ isActive: true })
+      : Promise.resolve(0),
     Resource.countDocuments({ availability: true }),
     Resource.countDocuments(),
   ])
@@ -135,12 +132,65 @@ async function getDashboardStats(req, res) {
   }
 
   appCache.set(cacheKey, payload)
+  return { cached: false, data: payload }
+}
 
+async function getDashboardStats(req, res) {
+  const result = await buildDashboardStatsForScope({
+    scopeRole: req.user.role,
+    userId: req.user._id,
+    department: req.user.department,
+  })
+  return res.json({ success: true, ...result })
+}
+
+async function getAdminDashboard(req, res) {
+  const result = await buildDashboardStatsForScope({
+    scopeRole: 'admin',
+    userId: req.user._id,
+    department: req.user.department,
+  })
+  return res.json({ success: true, ...result })
+}
+
+async function getFacultyDashboard(req, res) {
+  const result = await buildDashboardStatsForScope({
+    scopeRole: 'faculty',
+    userId: req.user._id,
+    department: req.user.department,
+  })
+  return res.json({ success: true, ...result })
+}
+
+async function getStudentDashboard(req, res) {
+  const result = await buildDashboardStatsForScope({
+    scopeRole: 'student',
+    userId: req.user._id,
+    department: req.user.department,
+  })
+  return res.json({ success: true, ...result })
+}
+
+function getCacheStats(_req, res) {
   return res.json({
     success: true,
-    cached: false,
-    data: payload,
+    cache: appCache.stats(),
   })
 }
 
-module.exports = { getDashboardStats }
+function clearCache(_req, res) {
+  appCache.clear()
+  return res.json({
+    success: true,
+    message: 'In-memory dashboard cache cleared.',
+  })
+}
+
+module.exports = {
+  getDashboardStats,
+  getAdminDashboard,
+  getFacultyDashboard,
+  getStudentDashboard,
+  getCacheStats,
+  clearCache,
+}

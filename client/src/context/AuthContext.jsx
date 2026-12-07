@@ -110,6 +110,17 @@ export function AuthProvider({ children }) {
   const [state, dispatch] = useReducer(authReducer, initialState)
 
   useEffect(() => {
+    const handleUnauthorized = () => {
+      clearSession()
+      dispatch({ type: 'AUTH_LOGOUT' })
+    }
+    window.addEventListener('campus360:unauthorized', handleUnauthorized)
+    return () => {
+      window.removeEventListener('campus360:unauthorized', handleUnauthorized)
+    }
+  }, [])
+
+  useEffect(() => {
     let active = true
     if (!state.token) return undefined
 

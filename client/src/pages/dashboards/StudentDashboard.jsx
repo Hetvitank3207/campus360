@@ -27,7 +27,7 @@ export default function StudentDashboard() {
 
   const fetchDashboardData = useCallback(async () => {
     const [statsRes, bookingsRes] = await Promise.all([
-      dashboardApi.getStats(),
+      dashboardApi.getStudentStats(),
       bookingsApi.list({ limit: 4 }),
     ])
     return {

@@ -34,7 +34,7 @@ export default function FacultyDashboard() {
 
   const fetchDashboardData = useCallback(async () => {
     const [statsRes, bookingsRes] = await Promise.all([
-      dashboardApi.getStats(),
+      dashboardApi.getFacultyStats(),
       bookingsApi.list({ status: 'Pending', limit: 6 }),
     ])
     return {

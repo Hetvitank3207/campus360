@@ -51,6 +51,13 @@ async function request(path, { method = 'GET', body, params, token } = {}) {
   const data = await response.json().catch(() => null)
 
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      !path.startsWith('/auth/login') &&
+      !path.startsWith('/auth/register')
+    ) {
+      window.dispatchEvent(new CustomEvent('campus360:unauthorized'))
+    }
     const err = new Error(
       data?.message || `Request failed with status ${response.status}`
     )
@@ -72,6 +79,10 @@ export const authApi = {
 
 export const dashboardApi = {
   getStats: () => request('/dashboard/stats'),
+  getStudentStats: () => request('/dashboard/student'),
+  getFacultyStats: () => request('/dashboard/faculty'),
+  getAdminStats: () => request('/dashboard/admin'),
+  getCacheStats: () => request('/dashboard/cache-stats'),
 }
 
 export const complaintsApi = {

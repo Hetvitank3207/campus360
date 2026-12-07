@@ -2,7 +2,30 @@ const { EventEmitter } = require('events')
 const Notification = require('../models/Notification')
 const User = require('../models/User')
 
-class CampusEventBus extends EventEmitter {}
+class CampusEventBus extends EventEmitter {
+  constructor() {
+    super()
+    this.metrics = {
+      emitted: 0,
+      processed: 0,
+      failed: 0,
+      lastEvent: null,
+      lastProcessedAt: null,
+    }
+  }
+
+  emit(eventName, ...args) {
+    if (eventName !== 'newListener' && eventName !== 'removeListener') {
+      this.metrics.emitted += 1
+      this.metrics.lastEvent = eventName
+    }
+    return super.emit(eventName, ...args)
+  }
+
+  getMetrics() {
+    return { ...this.metrics }
+  }
+}
 
 const eventBus = new CampusEventBus()
 
@@ -10,7 +33,10 @@ function enqueueBackgroundTask(taskName, fn) {
   setImmediate(async () => {
     try {
       await fn()
+      eventBus.metrics.processed += 1
+      eventBus.metrics.lastProcessedAt = new Date().toISOString()
     } catch (err) {
+      eventBus.metrics.failed += 1
       console.error(`[AsyncEvent:${taskName}] failed:`, err.message)
     }
   })
